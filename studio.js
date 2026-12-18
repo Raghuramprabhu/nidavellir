@@ -10,14 +10,75 @@ function media(id,blob){
   urls.set(id,url);player.src=url;
   return url;
 }
+const record=byId('record'),micStatus=byId('micStatus');
+const canRecord=Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+let source=null;
+let recorder=null;
+record.disabled=!canRecord;
+if(!canRecord) micStatus.textContent='Microphone recording is unavailable in this browser. You can choose an audio file below.';
+function useSource(blob){
+  source=blob;
+  media('original',blob);
+  byId('original').hidden=false;
+  reset();
+}
 function reset(){
-  results.hidden=true;render.disabled=!clip.files.length;
-  statusLine.textContent=render.disabled?'Choose a file to begin.':'Ready to render.';
+  results.hidden=true;render.disabled=!source;
+  statusLine.textContent=render.disabled?'Record a take or choose a file to begin.':'Ready to render.';
 }
 clip.onchange=()=>{
-  reset();
-  if(clip.files.length){media('original',clip.files[0]);byId('original').hidden=false;}
+  if(clip.files[0]){
+    useSource(clip.files[0]);
+    if(canRecord) micStatus.textContent='';
+  }
 };
+record.onclick=async()=>{
+  if(recorder){
+    record.disabled=true;
+    if(recorder.state!=='inactive') recorder.stop();
+    return;
+  }
+  record.disabled=clip.disabled=voice.disabled=render.disabled=true;
+  for(const id of ['original','clean','out']) byId(id).pause();
+  micStatus.textContent='Waiting for microphone permission…';
+  let stream;
+  function finish(message){
+    if(stream) stream.getTracks().forEach(track=>track.stop());
+    recorder=null;
+    record.textContent='Record with microphone';
+    clip.disabled=voice.disabled=record.disabled=false;
+    render.disabled=!source;
+    micStatus.textContent=message;
+  }
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const take=new MediaRecorder(stream);
+    const chunks=[];
+    recorder=take;
+    take.ondataavailable=event=>{if(event.data.size) chunks.push(event.data);};
+    take.onerror=()=>{
+      take.onstop=null;
+      finish('Recording interrupted. Please try again or choose a file.');
+    };
+    take.onstop=()=>{
+      const blob=new Blob(chunks,{type:take.mimeType||chunks[0]?.type||''});
+      if(blob.size){
+        clip.value='';
+        useSource(blob);
+        finish('Take ready to preview.');
+      }else finish('No audio captured. Please try again.');
+    };
+    take.start();
+    record.textContent='Stop recording';
+    micStatus.textContent='Recording…';
+    record.disabled=false;
+  }catch(error){
+    finish(error.name==='NotAllowedError'?'Microphone access was denied. Allow microphone access in your browser or choose a file.':'Microphone unavailable. Try again or choose a file.');
+  }
+};
+window.addEventListener('pagehide',()=>{
+  if(recorder?.state==='recording') recorder.stop();
+});
 voice.onchange=reset;
 function neuralVoice(samples,rate,voice){
   return new Promise((resolve,reject)=>{
@@ -32,9 +93,9 @@ function neuralVoice(samples,rate,voice){
   });
 }
 render.onclick=async()=>{
-  const file=clip.files[0];
+  const file=source;
   if(!file)return;
-  clip.disabled=voice.disabled=render.disabled=true;results.hidden=true;
+  record.disabled=clip.disabled=voice.disabled=render.disabled=true;results.hidden=true;
   statusLine.textContent='Processing on this device…';
   let context;
   try{
@@ -51,5 +112,5 @@ render.onclick=async()=>{
     byId('save').href=media('out',wav(output,decoded.sampleRate));
     results.hidden=false;statusLine.textContent='Ready. Compare the takes below.';
   }catch(error){statusLine.textContent='Could not render: '+error.message;}
-  finally{clip.disabled=voice.disabled=render.disabled=false;if(context)await context.close();}
+  finally{record.disabled=!canRecord;clip.disabled=voice.disabled=render.disabled=false;if(context)await context.close();}
 };
